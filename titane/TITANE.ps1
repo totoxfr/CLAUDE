@@ -37,6 +37,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $script:Version = '1.1.0'
 $script:AssumeYes = [bool]$Yes
+$script:LastUndone = $null
 $script:StateRoot = if ($env:ProgramData) { Join-Path $env:ProgramData 'TITANE' } else { Join-Path ([IO.Path]::GetTempPath()) 'TITANE' }
 
 # ============================================================ Affichage / saisie
@@ -656,7 +657,9 @@ function Restore-Entry($Entry) {
         }
         if ($c.Type -eq 'Reg') { Remove-EmptyKeys @($Entry.CreatedKeys) }
         $Entry.Restored = $true
-        Say "  [ANNULE] $($t.Name)" 'Green'
+        # Un réglage peut contenir plusieurs valeurs : une seule ligne à l'écran.
+        if ($script:LastUndone -ne $t.Id) { Say "  [ANNULE] $($t.Name)" 'Green' }
+        $script:LastUndone = $t.Id
         return 'OK'
     } catch {
         Say "  [ECHEC] $($Entry.Tweak) : $($_.Exception.Message)" 'Red'
@@ -667,6 +670,7 @@ function Restore-Entry($Entry) {
 function Undo-Journal($Journal) {
     if ($Journal.User -ne (Get-UserSid)) { throw "La session $($Journal.Id) appartient à un autre compte Windows : connecte-toi avec ce compte." }
     Say-Title "Annulation de la session $($Journal.Id)"
+    $script:LastUndone = $null
     $results = @(for ($n = $Journal.Entries.Count - 1; $n -ge 0; $n--) { Restore-Entry $Journal.Entries[$n] })
     $Journal.Undone = ($results -notcontains 'Echec')
     Save-Journal $Journal
