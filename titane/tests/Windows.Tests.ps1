@@ -9,6 +9,18 @@ BeforeAll {
     function Close-Sessions { foreach ($j in @(Get-Journals | Where-Object { -not $_.Undone })) { $null = Undo-Journal $j } }
     . "$PSScriptRoot/../TITANE.ps1" -NoRestorePoint -Yes
     $script:Titane = (Resolve-Path "$PSScriptRoot/../TITANE.ps1").Path
+    function Wait-AppsReady([int]$MaxSeconds) {
+        # Une machine qui vient de démarrer enregistre encore les applis préinstallées du compte.
+        $expected = @(Get-AppxProvisionedPackage -Online | ForEach-Object { $_.DisplayName })
+        $names = @(Get-Catalog | Where-Object { $_.Cat -eq 'Applications' } | ForEach-Object { $_.Changes[0].Name } | Where-Object { $expected -contains $_ })
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $missing = @($names | Where-Object { -not (Get-AppxInfo $_) })
+            if (-not $missing.Count -or $clock.Elapsed.TotalSeconds -ge $MaxSeconds) { break }
+            Start-Sleep -Seconds 5
+        }
+        Write-Host "Applis attendues : $($names.Count), manquantes : $($missing -join ', '), attente : $([int]$clock.Elapsed.TotalSeconds) s"
+    }
     function Get-Snapshot {
         $o = @()
         foreach ($t in Get-Catalog) { foreach ($c in $t.Changes) {
@@ -28,6 +40,7 @@ BeforeAll {
     }
 }
 Describe 'Aller-retour réel de chaque réglage' -Tag Reglages {
+    BeforeAll { Wait-AppsReady 180 }
     It '<_>' -ForEach $ids {
         $t = Get-Tweak $_
         $snap = Get-Snapshot
@@ -87,6 +100,7 @@ Describe 'Aller-retour réel de chaque réglage' -Tag Reglages {
     }
 }
 Describe 'Ligne de commande et menus (powershell.exe)' -Tag Commandes {
+    BeforeAll { Wait-AppsReady 180 }
     BeforeEach { Close-Sessions }
     AfterEach { Close-Sessions }
     It '-List et -ProbeOnly' {

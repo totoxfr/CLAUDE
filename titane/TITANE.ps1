@@ -892,6 +892,7 @@ function Start-Debloat {
     if ($DryRun) { Say "  Simulation : $($main.Count) élément(s), rien n'a été modifié." 'Cyan'; return 0 }
     if (-not (Confirm-Step "Retirer ou couper ces $($main.Count) élément(s) ?")) { return 0 }
     if (-not (Confirm-RestorePoint)) { return 3 }
+    Say '  PC fraîchement installé ? Windows ajoute des applis pendant les premières heures : relance le débloat demain.' 'Yellow'
     return Invoke-Session $main 'Débloat maximum'
 }
 

@@ -8,6 +8,7 @@ Optimiseur Windows 10 (2004+) et 11, en un seul script lisible. Chaque réglage 
 2. Double-clique sur `Lancer-TITANE.cmd` et accepte la demande administrateur.
 3. Choisis **1. Diagnostic** (ne modifie rien), puis **2. Optimisation rapide**.
 4. Pour alléger Windows : **4. Débloat maximum**. Tout est listé, tu tapes les numéros à garder.
+   Sur un PC tout neuf, relance-le le lendemain : Windows ajoute encore des applis après l'installation.
 5. Redémarre, puis Boîte à outils > Sauvegarde > **Vérifier que les réglages tiennent**.
 6. Un souci ? **6. Annuler une session**, puis redémarre.
 
