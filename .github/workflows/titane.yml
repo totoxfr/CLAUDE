@@ -4,6 +4,10 @@ on:
     paths: ['titane/**', '.github/workflows/titane.yml']
 permissions:
   contents: read
+# Un nouvel envoi remplace le test précédent, devenu inutile.
+concurrency:
+  group: titane-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   tests:
     strategy:

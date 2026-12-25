@@ -2,7 +2,7 @@
 BeforeDiscovery {
     . "$PSScriptRoot/../TITANE.ps1" -NoRestorePoint -Yes
     $ids = @(Get-Catalog | Where-Object { $_.Cat -ne 'Reparation' } | ForEach-Object { $_.Id })
-    $safeTools = 'probe','dpc','top','startup','events','fix-services','dism-check','bcd','net-test','net-info','flush-dns','apps','retrim','smart','gpu','shaders','sessions','temp','fix-store','fix-snip','fix-winget'
+    $safeTools = 'probe','dpc','top','startup','events','fix-services','dism-check','bcd','net-test','net-info','flush-dns','apps','retrim','smart','gpu','shaders','sessions','verify','temp','fix-store','fix-snip','fix-winget'
 }
 BeforeAll {
     . "$PSScriptRoot/../TITANE.ps1" -NoRestorePoint -Yes
@@ -33,7 +33,7 @@ Describe 'Aller-retour réel de chaque réglage' {
         Invoke-Tweak $plan $journal | Should -BeTrue
         (Get-TweakPlan $t).Status | Should -Be 'Deja'
         $u = Undo-Journal @(Get-Journals)[0]
-        if ($t.Cat -eq 'Applications' -and -not $u) { Set-ItResult -Skipped -Because 'désinstallée ; Windows n''a pas gardé les fichiers (cas annoncé)'; return }
+        if ($t.Cat -eq 'Applications' -and -not (Get-AppxInfo $t.Changes[0].Name)) { Set-ItResult -Skipped -Because 'désinstallée ; Windows n''a pas gardé les fichiers (cas annoncé)'; return }
         $u | Should -BeTrue
         Get-Snapshot | Should -Be $snap
     }
@@ -51,6 +51,26 @@ Describe 'Aller-retour réel de chaque réglage' {
             Undo-Journal @(Get-Journals)[0] | Should -BeTrue
             Get-Snapshot | Should -Be $snap
         } finally { foreach ($i in $initial) { Set-RegState $i.C.Path $i.C.Name $i.Before; Remove-EmptyKeys $i.Keys } }
+    }
+    It 'alimentation : part de valeurs opposées et y revient' {
+        $scheme = Get-ActiveScheme; $snap = Get-Snapshot
+        $balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+        $pw = @(Get-Catalog | Where-Object { $_.Cat -eq 'Energie' } | ForEach-Object { $_.Changes } | Where-Object { $_.Type -eq 'Power' })
+        $null = Invoke-Native 'powercfg.exe' @('/setactive', $balanced)
+        $old = @($pw | ForEach-Object { Get-ChangeState $_ })
+        try {
+            foreach ($c in $pw) { Set-PowerAc $balanced $c.Sub $c.Setting 1 }
+            $before = Get-Snapshot
+            $plans = @(Get-Catalog | Where-Object { $_.Cat -eq 'Energie' } | ForEach-Object { Get-TweakPlan $_ } | Where-Object { $_.Status -eq 'A-faire' })
+            $plans.Count | Should -Be 3
+            Invoke-Session $plans 'energie' | Should -Be 0
+            Undo-Journal @(Get-Journals)[0] | Should -BeTrue
+            Get-Snapshot | Should -Be $before
+        } finally {
+            for ($i = 0; $i -lt $pw.Count; $i++) { if ($old[$i]) { Set-PowerAc $balanced $pw[$i].Sub $pw[$i].Setting $old[$i].Value } }
+            $null = Invoke-Native 'powercfg.exe' @('/setactive', $scheme)
+        }
+        Get-Snapshot | Should -Be $snap
     }
     It 'répare un service Windows Update désactivé' {
         $old = Get-ServiceMode 'wuauserv'
@@ -77,6 +97,33 @@ Describe 'Ligne de commande et menus (powershell.exe)' {
         $r = Invoke-Cli @('-Undo', '-Yes'); $r.Code | Should -Be 0 -Because $r.Out
         Get-Snapshot | Should -Be $snap
     }
+    It 'débloat maximum puis rapide : Windows marche encore, et tout s''annule' {
+        $snap = Get-Snapshot
+        (Invoke-Cli @('-Debloat', '-DryRun', '-Yes')).Code | Should -Be 0
+        Get-Snapshot | Should -Be $snap
+        foreach ($mode in '-Debloat', '-Quick') {
+            $r = Invoke-Cli @($mode, '-Yes', '-NoRestorePoint'); $r.Code | Should -Be 0 -Because $r.Out
+            Write-Host $r.Out
+        }
+        @(Get-Catalog | Where-Object { $_.Cat -eq 'Applications' -and -not $_.Personal } | Where-Object { Get-AppxInfo $_.Changes[0].Name }).Count | Should -Be 0
+        $v = Invoke-Cli @('-Tool', 'verify'); $v.Out | Should -Match ' 0 revenue' -Because $v.Out
+
+        # Les pannes reprochées aux autres optimiseurs
+        Test-Network | Should -BeTrue
+        $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+        $out = Join-Path $TestDrive 'edge.txt'
+        $p = Start-Process $edge -ArgumentList '--headless', '--disable-gpu', '--no-first-run', "--user-data-dir=$TestDrive\edge", '--dump-dom', 'https://www.microsoft.com' -RedirectStandardOutput $out -PassThru
+        if (-not $p.WaitForExit(60000)) { $p.Kill() }
+        (Get-Content $out -Raw) | Should -Match '<html'
+        foreach ($s in 'wuauserv', 'BITS', 'CryptSvc') { Start-Service $s; (Get-Service $s).Status | Should -Be 'Running' }
+        (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().GetTotalHistoryCount() | Should -BeGreaterOrEqual 0
+        foreach ($a in 'Microsoft.WindowsStore', 'Microsoft.ScreenSketch', 'Microsoft.WindowsCalculator') {
+            $x = Get-AppxPackage $a; if ($x) { "$($x.Status)" | Should -Be 'Ok' -Because $a }
+        }
+
+        foreach ($i in 1, 2) { $r = Invoke-Cli @('-Undo', '-Yes'); $r.Code | Should -Be 0 -Because $r.Out; Write-Host $r.Out }
+        if ($r.Out -notmatch 'REINSTALLER') { Get-Snapshot | Should -Be $snap }
+    }
     It '-Only avec plusieurs identifiants' {
         $snap = Get-Snapshot
         $r = Invoke-Cli @('-Only', 'faststart-off,web-search-off', '-Yes', '-NoRestorePoint'); $r.Code | Should -Be 0 -Because $r.Out
@@ -85,7 +132,7 @@ Describe 'Ligne de commande et menus (powershell.exe)' {
         Get-Snapshot | Should -Be $snap
     }
     It 'identifiant inconnu : erreur, code 1' { (Invoke-Cli @('-Only', 'nimporte')).Code | Should -Be 1 }
-    It 'menu principal, boîte à outils, sortie' { $r = Invoke-Cli @() "9`n4`n4`n3`n`n0`n0"; $r.Code | Should -Be 0 -Because $r.Out; $r.Out | Should -Match 'outils\)' }
+    It 'menu principal, boîte à outils, sortie' { $r = Invoke-Cli @() "9`n5`n4`n3`n`n0`n0"; $r.Code | Should -Be 0 -Because $r.Out; $r.Out | Should -Match 'outils\)' }
     It 'avancé : 13 étapes en répondant r partout, puis annulation' {
         $snap = Get-Snapshot
         # Une question par étape qui a quelque chose à proposer, puis la confirmation.

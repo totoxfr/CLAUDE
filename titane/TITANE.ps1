@@ -12,11 +12,14 @@
 .EXAMPLE
     .\TITANE.ps1 -Quick -DryRun    Montre ce que ferait l'optimisation rapide
 .EXAMPLE
+    .\TITANE.ps1 -Debloat -DryRun  Montre ce que retirerait le débloat maximum
+.EXAMPLE
     .\TITANE.ps1 -Undo             Annule la dernière session
 #>
 [CmdletBinding()]
 param(
     [switch]$Quick,
+    [switch]$Debloat,
     [switch]$Advanced,
     [switch]$Toolbox,
     [switch]$ProbeOnly,
@@ -32,7 +35,7 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 $script:AssumeYes = [bool]$Yes
 $script:StateRoot = if ($env:ProgramData) { Join-Path $env:ProgramData 'TITANE' } else { Join-Path ([IO.Path]::GetTempPath()) 'TITANE' }
 
@@ -73,6 +76,8 @@ $script:ProtectedServices = @(
 )
 $script:ProtectedPackages = 'WindowsStore|StorePurchase|DesktopAppInstaller|ScreenSketch|MicrosoftEdge|WebExperience|Win32WebViewHost|NVIDIA|AdvancedMicroDevices|IntelGraphics|Realtek|VCLibs|NET\.Native|UI\.Xaml|WindowsAppRuntime|WinAppRuntime|SecHealthUI|Xbox|GamingApp|GamingServices|Calculator|Photos|Paint|Notepad|Terminal|GetHelp|LanguageExperience|Extension|ShellExperience|StartMenu|Client\.'
 $script:ProtectedRegistry = '\\Tcpip|\\Dnscache|\\NlaSvc|\\WlanSvc|\\NetBT|\\Afd|\\Dhcp|Windows Defender|\\WinDefend|WindowsUpdate|EdgeUpdate|Microsoft\\Edge|EdgeWebView|nvlddmkm|NVIDIA|\\Appx|Image File Execution|DeviceGuard|Policies\\System|\\Lsa|SafeBoot|\\Services\\|\\Dsh$'
+# Seuls dossiers du Planificateur où une tâche peut être coupée : télémétrie et enquêtes.
+$script:AllowedTasks = '^\\Microsoft\\Windows\\(Application Experience|Customer Experience Improvement Program|Feedback\\Siuf)\\$'
 
 function Assert-ChangeAllowed($Tweak, $Change) {
     $why = $null
@@ -82,6 +87,7 @@ function Assert-ChangeAllowed($Tweak, $Change) {
             elseif ($script:ProtectedServices -contains $Change.Name -and $Tweak.Cat -ne 'Reparation') { $why = "service protégé $($Change.Name)" }
         }
         'Appx' { if ($Change.Name -match $script:ProtectedPackages) { $why = "application protégée $($Change.Name)" } }
+        'Task' { if ($Change.Path -notmatch $script:AllowedTasks -or $Change.Value -ne 'Disabled') { $why = "tâche protégée $($Change.Path)$($Change.Name)" } }
         'Reg'  { if ($Change.Path -match $script:ProtectedRegistry) { $why = "clé protégée $($Change.Path)" } }
     }
     if ($why) { throw "Garde-fou : $why (réglage $($Tweak.Id))" }
@@ -211,16 +217,28 @@ function Get-AppxInfo([string]$Name) {
     if ($p) { [pscustomobject]@{ FullName = $p.PackageFullName; Family = $p.PackageFamilyName; Location = $p.InstallLocation } }
 }
 
+function Get-TaskMode([string]$Path, [string]$Name) {
+    $t = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue
+    if ($t) { if ($t.Settings.Enabled) { 'Enabled' } else { 'Disabled' } }
+}
+
+function Set-TaskMode([string]$Path, [string]$Name, [string]$Mode) {
+    if ($Mode -eq 'Disabled') { $null = Disable-ScheduledTask -TaskPath $Path -TaskName $Name } else { $null = Enable-ScheduledTask -TaskPath $Path -TaskName $Name }
+}
+
 function Remove-AppxForUser([string]$FullName) {
     $ProgressPreference = 'SilentlyContinue'
+    $p = Get-AppxPackage | Where-Object { $_.PackageFullName -eq $FullName }
+    if ($p -and "$($p.SignatureKind)" -eq 'System') { throw 'composant système, suppression refusée' }
     Remove-AppxPackage -Package $FullName
 }
 
+function Test-AppxFiles($State) { [bool]$State.Location -and (Test-Path -LiteralPath ([IO.Path]::Combine($State.Location, 'AppxManifest.xml'))) }
+
 function Restore-AppxForUser($State) {
-    $manifest = if ($State.Location) { Join-Path $State.Location 'AppxManifest.xml' }
-    if ($manifest -and (Test-Path -LiteralPath $manifest)) {
+    if (Test-AppxFiles $State) {
         $ProgressPreference = 'SilentlyContinue'
-        Add-AppxPackage -DisableDevelopmentMode -Register $manifest
+        Add-AppxPackage -DisableDevelopmentMode -Register ([IO.Path]::Combine($State.Location, 'AppxManifest.xml'))
     } else {
         throw "fichiers supprimés par Windows, à réinstaller : ms-windows-store://pdp/?PFN=$($State.Value)"
     }
@@ -237,6 +255,7 @@ function Get-ChangeState($Change, $Scheme = $null) {
     switch ($Change.Type) {
         'Reg'   { $s = Get-RegState $Change.Path $Change.Name; return New-State $s.Exists $s.Value $s.Kind }
         'Svc'   { $m = Get-ServiceMode $Change.Name; if ($m) { return New-State $true $m } }
+        'Task'  { $m = Get-TaskMode $Change.Path $Change.Name; if ($m) { return New-State $true $m } }
         'Power' {
             if (-not $Scheme) { $Scheme = Get-ActiveScheme }
             $v = Get-PowerAc $Scheme $Change.Sub $Change.Setting
@@ -291,6 +310,7 @@ function Set-ChangeState($Change, $State, $Before = $null) {
     switch ($Change.Type) {
         'Reg'   { Set-RegState $Change.Path $Change.Name $State }
         'Svc'   { Set-ServiceMode $Change.Name $State.Value }
+        'Task'  { Set-TaskMode $Change.Path $Change.Name $State.Value }
         'Power' { Set-PowerAc $State.Scheme $Change.Sub $Change.Setting $State.Value }
         'Plan'  {
             $r = Invoke-Native 'powercfg.exe' @('/setactive', $State.Value)
@@ -308,7 +328,7 @@ function Format-State($Change, $State) {
 
 function Get-ChangeKey($Change) {
     switch ($Change.Type) {
-        'Reg'   { "Reg|$($Change.Path)|$($Change.Name)" }
+        { $_ -in 'Reg', 'Task' } { "$($Change.Type)|$($Change.Path)|$($Change.Name)" }
         'Power' { "Power|$($Change.Sub)|$($Change.Setting)" }
         'Plan'  { 'Plan' }
         default { "$($Change.Type)|$($Change.Name)" }
@@ -320,15 +340,15 @@ function Get-ChangeKey($Change) {
 $script:Steps = [ordered]@{
     Noyau = 'Noyau et latence (DPC)'; Energie = 'Alimentation'; Jeux = 'GPU et jeux'; Affichage = 'Affichage'
     Memoire = 'Mémoire et démarrage'; Stockage = 'SSD et stockage'; Entree = "Périphériques d'entrée"
-    Services = "Services en arrière-plan"; Confidentialite = 'Confidentialité et suggestions'; Applications = 'Applications préinstallées'
+    Services = 'Services et tâches en arrière-plan'; Confidentialite = 'Confidentialité et suggestions'; Applications = 'Applications préinstallées'
 }
 
 function New-Reg($Path, $Name, $Value, $Kind = 'DWord') { @{ Type = 'Reg'; Path = $Path; Name = $Name; Value = $Value; Kind = $Kind } }
 
 function New-Tweak {
-    param($Id, $Cat, $Name, $Why, $Changes, $Note = '', [switch]$Quick, [switch]$Reboot, [int]$MinBuild = 0, [switch]$NeedsExisting)
+    param($Id, $Cat, $Name, $Why, $Changes, $Note = '', [switch]$Quick, [switch]$Reboot, [int]$MinBuild = 0, [switch]$NeedsExisting, [switch]$Personal)
     @{ Id = $Id; Cat = $Cat; Name = $Name; Why = $Why; Note = $Note; Quick = [bool]$Quick; Reboot = [bool]$Reboot
-       MinBuild = $MinBuild; NeedsExisting = [bool]$NeedsExisting; Changes = @($Changes) }
+       MinBuild = $MinBuild; NeedsExisting = [bool]$NeedsExisting; Personal = [bool]$Personal; Changes = @($Changes) }
 }
 
 function Get-Catalog {
@@ -401,11 +421,26 @@ function Get-Catalog {
     New-Tweak 'svc-maps' Services 'Cartes hors connexion en démarrage manuel' 'Inutile sans cartes téléchargées.' @{ Type = 'Svc'; Name = 'MapsBroker'; Value = 'demand' } -Quick
     New-Tweak 'svc-links' Services 'Suivi des liens distribués en démarrage manuel' "Ne sert qu'aux raccourcis vers des fichiers déplacés." @{ Type = 'Svc'; Name = 'TrkWks'; Value = 'demand' }
 
+    # --- Tâches planifiées de télémétrie
+    $xp = '\Microsoft\Windows\Application Experience\'
+    $tasks = @(
+        @('task-appraiser', $xp, 'Microsoft Compatibility Appraiser', 'Analyse de compatibilité (CompatTelRunner), connue pour charger le CPU et le disque.'),
+        @('task-appraiser-exp', $xp, 'Microsoft Compatibility Appraiser Exp', 'Variante récente de la même analyse.'),
+        @('task-ceip', '\Microsoft\Windows\Customer Experience Improvement Program\', 'Consolidator', 'Envoi des données du programme d''amélioration.'),
+        @('task-ceip-usb', '\Microsoft\Windows\Customer Experience Improvement Program\', 'UsbCeip', 'Statistiques sur les périphériques USB.'),
+        @('task-feedback', '\Microsoft\Windows\Feedback\Siuf\', 'DmClient', 'Demandes d''avis de Windows.'),
+        @('task-feedback-dl', '\Microsoft\Windows\Feedback\Siuf\', 'DmClientOnScenarioDownload', 'Téléchargement des demandes d''avis.')
+    )
+    foreach ($t in $tasks) {
+        New-Tweak $t[0] Services "Couper la tâche « $($t[2]) »" $t[3] @{ Type = 'Task'; Path = $t[1]; Name = $t[2]; Value = 'Disabled' } -Note 'Une grosse mise à jour de Windows peut la réactiver.'
+    }
+
     # --- Confidentialité
     New-Tweak 'ads-id-off' Confidentialite 'Couper l''identifiant publicitaire' 'Les applications ne partagent plus d''identifiant de pub.' `
         (New-Reg "$cv\AdvertisingInfo" 'Enabled' 0) -Quick
     New-Tweak 'suggestions-off' Confidentialite 'Couper les applis installées en silence et les suggestions' 'Plus de jeux sponsorisés ni de conseils dans Démarrer et Paramètres.' `
-        @('SilentInstalledAppsEnabled','SystemPaneSuggestionsEnabled','SubscribedContent-338388Enabled','SubscribedContent-338389Enabled','SubscribedContent-353694Enabled','SubscribedContent-353696Enabled' |
+        @('SilentInstalledAppsEnabled','SystemPaneSuggestionsEnabled','SubscribedContent-338388Enabled','SubscribedContent-338389Enabled','SubscribedContent-353694Enabled','SubscribedContent-353696Enabled',
+            'SubscribedContent-310093Enabled','SubscribedContent-338387Enabled','RotatingLockScreenOverlayEnabled','PreInstalledAppsEnabled','OemPreInstalledAppsEnabled' |
             ForEach-Object { New-Reg $cdm $_ 0 }) -Quick
     New-Tweak 'tailored-off' Confidentialite 'Couper les expériences personnalisées' 'Tes données de diagnostic ne servent plus à cibler des conseils.' `
         (New-Reg "$cv\Privacy" 'TailoredExperiencesWithDiagnosticDataEnabled' 0) -Quick
@@ -414,17 +449,49 @@ function Get-Catalog {
     New-Tweak 'web-search-off' Confidentialite 'Recherche du menu Démarrer sans résultats web' 'Recherche locale plus directe.' `
         (New-Reg 'HKCU\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 1) -Note 'Visible après reconnexion.'
 
-    # --- Applications : liste blanche, au choix, une par une
+    New-Tweak 'setup-nag-off' Confidentialite 'Couper « Terminons la configuration de votre appareil »' 'Plus d''écran publicitaire après les mises à jour.' `
+        (New-Reg "$cv\UserProfileEngagement" 'ScoobeSystemSettingEnabled' 0)
+    New-Tweak 'start-tips-off' Confidentialite 'Couper les recommandations de sites et conseils dans Démarrer' 'Tes fichiers récents restent affichés.' `
+        (New-Reg "$cv\Explorer\Advanced" 'Start_IrisRecommendations' 0) -MinBuild 22000
+    New-Tweak 'explorer-ads-off' Confidentialite 'Couper les publicités dans l''Explorateur' 'Messages OneDrive et Microsoft 365. OneDrive continue de fonctionner.' `
+        (New-Reg "$cv\Explorer\Advanced" 'ShowSyncProviderNotifications' 0)
+    New-Tweak 'search-highlights-off' Confidentialite 'Couper les « points forts » de la recherche' 'Plus d''images ni d''actualités dans la recherche.' `
+        (New-Reg "$cv\SearchSettings" 'IsDynamicSearchBoxEnabled' 0)
+    New-Tweak 'feedback-off' Confidentialite 'Couper les demandes d''avis' 'Windows ne te demande plus de noter ses fonctions.' `
+        (New-Reg 'HKCU\Software\Microsoft\Siuf\Rules' 'NumberOfSIUFInPeriod' 0)
+    New-Tweak 'typing-data-off' Confidentialite 'Couper la collecte de la frappe et de l''écriture' 'Le dictionnaire personnel n''est plus alimenté.' `
+        @((New-Reg 'HKCU\Software\Microsoft\InputPersonalization' 'RestrictImplicitTextCollection' 1), (New-Reg 'HKCU\Software\Microsoft\InputPersonalization' 'RestrictImplicitInkCollection' 1),
+          (New-Reg 'HKCU\Software\Microsoft\InputPersonalization\TrainedDataStore' 'HarvestContacts' 0)) -Note 'Les suggestions du clavier tactile apprennent moins bien.'
+    New-Tweak 'activity-off' Confidentialite 'Couper l''historique d''activités' 'Stratégies officielles : rien n''est publié ni envoyé.' `
+        @((New-Reg "$pol\Windows\System" 'PublishUserActivities' 0), (New-Reg "$pol\Windows\System" 'UploadUserActivities' 0))
+    New-Tweak 'recall-off' Confidentialite 'Interdire les captures d''écran de Recall (IA)' 'Stratégie officielle.' `
+        (New-Reg "$pol\Windows\WindowsAI" 'DisableAIDataAnalysis' 1) -MinBuild 26100 -Note 'Microsoft ne la garantit que sur Pro et supérieur, pas sur Famille.'
+    New-Tweak 'update-sharing-off' Confidentialite 'Ne plus envoyer les mises à jour à d''autres PC' 'Stratégie officielle. Windows Update et le Store téléchargent directement chez Microsoft.' `
+        (New-Reg "$pol\Windows\DeliveryOptimization" 'DODownloadMode' 0)
+
+    # --- Applications : liste blanche. Les noms viennent d'un vrai Windows 11.
     $apps = [ordered]@{
         'Microsoft.BingNews' = 'Actualités'; 'Microsoft.BingWeather' = 'Météo'; 'Microsoft.MicrosoftSolitaireCollection' = 'Solitaire'
         'Microsoft.MicrosoftOfficeHub' = 'Hub Microsoft 365'; 'Microsoft.WindowsFeedbackHub' = 'Hub de commentaires'; 'Microsoft.People' = 'Contacts'
         'Microsoft.WindowsMaps' = 'Cartes'; 'Microsoft.ZuneVideo' = 'Films et TV'; 'Microsoft.MixedReality.Portal' = 'Portail réalité mixte'
         'Microsoft.Microsoft3DViewer' = 'Visionneuse 3D'; 'Microsoft.SkypeApp' = 'Skype'; 'Microsoft.Todos' = 'To Do'
         'Microsoft.PowerAutomateDesktop' = 'Power Automate'; 'Clipchamp.Clipchamp' = 'Clipchamp'; '7EE7776C.LinkedInforWindows' = 'LinkedIn'
-        'king.com.CandyCrushSaga' = 'Candy Crush'
+        'king.com.CandyCrushSaga' = 'Candy Crush'; 'king.com.CandyCrushSodaSaga' = 'Candy Crush Soda'; 'Microsoft.Getstarted' = 'Astuces'
+        'Microsoft.549981C3F5F10' = 'Cortana'; 'Microsoft.Copilot' = 'Copilot'; 'Microsoft.BingSearch' = 'Recherche web Bing'
+        'Microsoft.StartExperiencesApp' = 'Flux MSN des Widgets'; 'Microsoft.Windows.DevHome' = 'Dev Home'; 'MicrosoftCorporationII.MicrosoftFamily' = 'Contrôle parental (appli Family)'
+        'Microsoft.Print3D' = 'Print 3D'; 'Microsoft.OneConnect' = 'Forfaits mobiles'; 'Disney.37853FC22B2CE' = 'Disney+'; 'BytedancePte.Ltd.TikTok' = 'TikTok'
+        'FACEBOOK.FACEBOOK' = 'Facebook'; 'Facebook.InstagramBeta' = 'Instagram'; 'AmazonVideo.PrimeVideo' = 'Prime Video'
     }
-    foreach ($pkg in $apps.Keys) {
-        New-Tweak "app-$pkg" Applications "Désinstaller $($apps[$pkg])" 'Pour ton compte uniquement.' @{ Type = 'Appx'; Name = $pkg } `
+    # Souvent utilisées ou contenant des données : jamais présélectionnées par le débloat.
+    $personal = [ordered]@{
+        'Microsoft.OutlookForWindows' = 'Outlook (nouveau)'; 'microsoft.windowscommunicationsapps' = 'Courrier et Calendrier'; 'MSTeams' = 'Teams'
+        'Microsoft.YourPhone' = 'Mobile connecté'; 'Microsoft.MicrosoftStickyNotes' = 'Pense-bêtes'; 'Microsoft.Office.OneNote' = 'OneNote'
+        'Microsoft.ZuneMusic' = 'Lecteur multimédia'; 'Microsoft.WindowsAlarms' = 'Horloge'; 'Microsoft.WindowsSoundRecorder' = 'Magnétophone'
+        'MicrosoftCorporationII.QuickAssist' = 'Assistance rapide'; 'SpotifyAB.SpotifyMusic' = 'Spotify'; '4DF9E0F8.Netflix' = 'Netflix'; '5319275A.WhatsAppDesktop' = 'WhatsApp'
+    }
+    foreach ($pkg in @($apps.Keys) + @($personal.Keys)) {
+        $label = if ($personal.Contains($pkg)) { $personal[$pkg] } else { $apps[$pkg] }
+        New-Tweak "app-$pkg" Applications "Désinstaller $label" 'Pour ton compte uniquement.' @{ Type = 'Appx'; Name = $pkg } -Personal:$personal.Contains($pkg) `
             -Note 'Annulation possible si Windows a gardé les fichiers, sinon réinstallation depuis le Store. Les données locales de l''appli sont perdues.'
     }
 
@@ -563,7 +630,8 @@ function Invoke-Tweak($Plan, $Journal) {
     }
 }
 
-# Renvoie OK, Modifie (changé depuis par quelqu'un d'autre, on n'y touche pas) ou Echec.
+# Renvoie OK, Modifie (changé depuis par quelqu'un d'autre, on n'y touche pas),
+# Manuel (application à reprendre dans le Store) ou Echec.
 function Restore-Entry($Entry) {
     if ($Entry.Restored) { return 'OK' }
     try {
@@ -578,6 +646,10 @@ function Restore-Entry($Entry) {
             if (-not (Test-SameState $now $Entry.After)) {
                 Say "  [!] $($t.Name) : modifié depuis, laissé tel quel ($(Format-State $c $now))" 'Yellow'
                 return 'Modifie'
+            }
+            if ($c.Type -eq 'Appx' -and -not (Test-AppxFiles $Entry.Before)) {
+                Say "  [A REINSTALLER] $($t.Name -replace '^Désinstaller ') : ms-windows-store://pdp/?PFN=$($Entry.Before.Value)" 'Yellow'
+                return 'Manuel'
             }
             Set-ChangeState $c $Entry.Before $now
             if (-not (Test-SameState (Get-ChangeState $c $Entry.Before.Scheme) $Entry.Before)) { throw 'la valeur relue ne correspond pas' }
@@ -658,6 +730,7 @@ function Show-Probe {
     Say "  Windows    : $($os.Caption) (build $($os.BuildNumber))"
     Say "  Processeur : $((@(Get-CimInstance Win32_Processor)[0]).Name.Trim())"
     Say "  Mémoire    : $([math]::Round($cs.TotalPhysicalMemory / 1GB, 1)) Go, dont $([math]::Round($os.FreePhysicalMemory / 1MB, 1)) Go libres"
+    Say "  Processus  : $(@(Get-Process).Count) en cours"
     foreach ($g in @(Get-CimInstance Win32_VideoController)) { Say "  GPU        : $($g.Name) (pilote $($g.DriverVersion))" }
     foreach ($d in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')) {
         if ($d.Size) { Say "  Disque $($d.DeviceID)  : $([math]::Round($d.FreeSpace / 1GB)) Go libres sur $([math]::Round($d.Size / 1GB))" }
@@ -789,6 +862,52 @@ function Start-Advanced {
 function Select-ByNumber([object[]]$Items, [string]$Answer) {
     $numbers = @($Answer -split '[,; ]+' | Where-Object { $_ -match '^\d{1,4}$' } | ForEach-Object { [int]$_ } | Select-Object -Unique)
     foreach ($n in $numbers) { if ($n -ge 1 -and $n -le $Items.Count) { $Items[$n - 1] } }
+}
+
+function Start-Debloat {
+    Say-Title 'Débloat maximum'
+    $plans = @(Get-Catalog | Where-Object { $_.Cat -in 'Services', 'Confidentialite', 'Applications' } | ForEach-Object { Get-TweakPlan $_ } | Where-Object { $_.Status -eq 'A-faire' })
+    $main = @($plans | Where-Object { -not $_.Tweak.Personal }); $extra = @($plans | Where-Object { $_.Tweak.Personal })
+    if (-not $plans.Count) { Say '  Rien à retirer.' 'Green'; return 0 }
+    $show = { param($items) for ($i = 0; $i -lt $items.Count; $i++) {
+        Say ("  {0,2}. {1}" -f ($i + 1), $items[$i].Tweak.Name) 'White'
+        if ($items[$i].Tweak.Note -and $items[$i].Tweak.Cat -eq 'Confidentialite') { Say "      Attention : $($items[$i].Tweak.Note)" 'Yellow' } } }
+    if ($main.Count) {
+        Say '  Sera retiré ou coupé :'; & $show $main
+        if (-not $script:AssumeYes) {
+            $keep = @(Select-ByNumber $main (Read-Answer 'Numéros à GARDER [Entrée = tout retirer]') | ForEach-Object { $_.Tweak.Id })
+            $main = @($main | Where-Object { $keep -notcontains $_.Tweak.Id })
+        }
+    }
+    if ($extra.Count) {
+        Say; Say '  Souvent utilisées, gardées par défaut :'; & $show $extra
+        if (-not $script:AssumeYes) { $main += @(Select-ByNumber $extra (Read-Answer 'Numéros à retirer AUSSI [Entrée = aucun]')) }
+    }
+    if (-not $main.Count) { Say '  Rien de choisi.'; return 0 }
+    Say; Say "  Les données locales des applications retirées sont perdues. Une appli que Windows n'a pas gardée se reprend dans le Store." 'Yellow'
+    if ($DryRun) { Say "  Simulation : $($main.Count) élément(s), rien n'a été modifié." 'Cyan'; return 0 }
+    if (-not (Confirm-Step "Retirer ou couper ces $($main.Count) élément(s) ?")) { return 0 }
+    if (-not (Confirm-RestorePoint)) { return 3 }
+    return Invoke-Session $main 'Débloat maximum'
+}
+
+function Show-Persistence {
+    # À lancer après un redémarrage ou une mise à jour : relit chaque réglage des sessions actives.
+    $seen = @{}; $ok = 0; $bad = 0
+    $all = @(Get-Catalog)
+    foreach ($j in @(Get-Journals | Where-Object { -not $_.Undone })) {
+        foreach ($e in $j.Entries) {
+            # La session la plus récente fait foi quand un réglage apparaît deux fois.
+            if ($e.Restored -or $seen.ContainsKey($e.Key)) { continue }
+            $seen[$e.Key] = $true
+            $t = @($all | Where-Object { $_.Id -eq $e.Tweak })
+            $c = @($t | ForEach-Object { $_.Changes } | Where-Object { (Get-ChangeKey $_) -eq $e.Key })
+            if ($c.Count -ne 1) { continue }
+            $now = Get-ChangeState $c[0] $e.After.Scheme
+            if ($null -ne $now -and (Test-SameState $now $e.After)) { $ok++ } else { $bad++; Say "  [REVENU] $($t[0].Name)" 'Yellow' }
+        }
+    }
+    Say "  $ok valeur(s) en place, $bad revenue(s) à un autre état." $(if ($bad) { 'Yellow' } else { 'Green' })
 }
 
 function Start-Undo {
@@ -930,6 +1049,7 @@ function Get-Tools {
         if (-not $j.Count) { Say '  Aucune session.' }
         foreach ($s in $j) { Say "  $($s.Id) - $($s.Label) - $($s.Entries.Count) changement(s)$(if ($s.Undone) { ' - annulée' })" }
     }
+    New-Tool 'verify' 'Sauvegarde' 'Vérifier que les réglages tiennent (après redémarrage)' { Show-Persistence }
     New-Tool 'undo' 'Sauvegarde' 'Annuler une session TITANE' { $null = Start-Undo }
     New-Tool 'rstrui' 'Sauvegarde' 'Ouvrir la restauration du système Windows' { Start-Process 'rstrui.exe' }
 }
@@ -996,16 +1116,18 @@ function Start-Menu {
         Say '  1. Diagnostic (ne modifie rien)' 'White'
         Say '  2. Optimisation rapide (réglages sûrs, recommandés)' 'White'
         Say "  3. Optimisation avancée ($($script:Steps.Count + 3) étapes, tu choisis tout)" 'White'
-        Say '  4. Boîte à outils' 'White'
-        Say '  5. Annuler une session' 'White'
+        Say '  4. Débloat maximum (tu choisis quoi garder)' 'White'
+        Say '  5. Boîte à outils' 'White'
+        Say '  6. Annuler une session' 'White'
         Say '  0. Quitter'
         try {
             switch (Read-Answer 'Choix') {
                 '1' { Show-Probe }
                 '2' { $null = Start-Selection @(Get-Catalog | Where-Object { $_.Quick }) 'Optimisation rapide' }
                 '3' { $null = Start-Advanced }
-                '4' { $null = Start-Toolbox }
-                '5' { $null = Start-Undo }
+                '4' { $null = Start-Debloat }
+                '5' { $null = Start-Toolbox }
+                '6' { $null = Start-Undo }
                 '0' { return 0 }
             }
         } catch {
@@ -1026,6 +1148,7 @@ function Invoke-Main {
     if ($Undo) { return Start-Undo }
     if ($Only) { return Start-Selection @(Get-Tweak @($Only -split ',' | ForEach-Object { $_.Trim() })) 'Réglages choisis' }
     if ($Quick) { return Start-Selection @(Get-Catalog | Where-Object { $_.Quick }) 'Optimisation rapide' }
+    if ($Debloat) { return Start-Debloat }
     if ($Tool) {
         $t = @(Get-Tools | Where-Object { $_.Id -eq $Tool })
         if (-not $t.Count) { throw "Outil inconnu : $Tool (voir -List)" }

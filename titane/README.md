@@ -7,7 +7,9 @@ Optimiseur Windows 10 (2004+) et 11, en un seul script lisible. Chaque réglage 
 1. Télécharge le dossier `titane`, puis lis `TITANE.ps1` si tu veux vérifier ce qu'il fait.
 2. Double-clique sur `Lancer-TITANE.cmd` et accepte la demande administrateur.
 3. Choisis **1. Diagnostic** (ne modifie rien), puis **2. Optimisation rapide**.
-4. Un souci ? **5. Annuler une session**, puis redémarre.
+4. Pour alléger Windows : **4. Débloat maximum**. Tout est listé, tu tapes les numéros à garder.
+5. Redémarre, puis Boîte à outils > Sauvegarde > **Vérifier que les réglages tiennent**.
+6. Un souci ? **6. Annuler une session**, puis redémarre.
 
 ## Ligne de commande
 
@@ -22,6 +24,7 @@ powershell -ExecutionPolicy Bypass -File .\TITANE.ps1 -Quick -DryRun
 | `-ProbeOnly` | Diagnostic, sans droits administrateur |
 | `-List` | Tous les réglages et outils |
 | `-Quick` | Réglages recommandés |
+| `-Debloat` | Débloat maximum : applis, tâches, télémétrie, publicités |
 | `-Advanced` | 13 étapes, tu choisis chaque réglage |
 | `-Only id1,id2` | Seulement ces réglages |
 | `-Toolbox`, `-Tool <id>` | Boîte à outils, ou un outil précis |
@@ -46,6 +49,8 @@ Non annulables par `-Undo` : les outils marqués `*`, et certaines applications 
 - `SystemResponsiveness = 0` : Windows le ramène à 20, la valeur par défaut. TITANE utilise 10.
 - `useplatformclock`, `disabledynamictick` : peuvent augmenter la latence. Un outil sert à les retirer.
 - Désactivation de SysMain, de la recherche, du fichier d'échange, de Defender, de l'isolation du noyau.
+- Désinstaller Edge, WebView2, le Store, OneDrive, Xbox, Photos, Bloc-notes : d'autres applis en dépendent, ou tes fichiers.
+- Retirer les applis pour tous les comptes : l'annulation deviendrait impossible.
 - Couper les Widgets : Windows 11 l'interdit aux scripts. `-Tool widgets` ouvre la page des Paramètres.
 
 ## Tests

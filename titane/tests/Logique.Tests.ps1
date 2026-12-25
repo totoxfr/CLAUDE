@@ -93,6 +93,49 @@ Describe 'Moteur' {
         Invoke-Session (Get-Plans 'fix-wuauserv') 't' | Should -Be 0
         $script:Svc.wuauserv | Should -Be 'demand'
     }
+    Context 'Débloat' {
+        BeforeEach {
+            $script:Apps = @{}
+            foreach ($a in 'Microsoft.BingNews', 'Microsoft.BingWeather', 'MSTeams', 'Microsoft.WindowsStore') { $script:Apps[$a] = 1 }
+            Mock Get-AppxInfo { if ($script:Apps.ContainsKey($Name)) { [pscustomobject]@{ FullName = $Name; Family = "$($Name)_x"; Location = 'C:\perdu' } } }
+            Mock Remove-AppxForUser { $script:Apps.Remove($FullName) }
+            Mock Get-TaskMode { $script:TaskState }
+            Mock Set-TaskMode { $script:TaskState = $Mode }
+            $script:TaskState = 'Disabled'
+        }
+        It 'retire le superflu, garde les applis personnelles et le Store' {
+            Start-Debloat | Should -Be 0
+            @($script:Apps.Keys | Sort-Object) -join ',' | Should -Be 'Microsoft.WindowsStore,MSTeams'
+        }
+        It 'respecte les numéros à garder et ceux à ajouter' {
+            $script:AssumeYes = $false
+            $main = @(Get-Catalog | Where-Object { $_.Cat -in 'Services', 'Confidentialite', 'Applications' } | ForEach-Object { Get-TweakPlan $_ } | Where-Object { $_.Status -eq 'A-faire' -and -not $_.Tweak.Personal } | ForEach-Object { $_.Tweak.Id })
+            $script:KeepNumber = [array]::IndexOf($main, 'app-Microsoft.BingNews') + 1
+            Mock Read-Answer { if ($Prompt -like '*GARDER*') { "$script:KeepNumber" } else { '1' } }
+            Mock Confirm-Step { $true }
+            try { Start-Debloat | Should -Be 0 } finally { $script:AssumeYes = $true }
+            @($script:Apps.Keys | Sort-Object) -join ',' | Should -Be 'Microsoft.BingNews,Microsoft.WindowsStore'
+        }
+        It 'une appli non restaurable est signalée sans bloquer l''annulation' {
+            $null = Invoke-Session (Get-Plans @('app-Microsoft.BingNews', 'menu-delay')) 't'
+            Undo-Journal @(Get-Journals)[0] | Should -BeTrue
+            $script:Reg.Count | Should -Be 0
+            Should -Invoke Say -ParameterFilter { $Text -like '*A REINSTALLER*BingNews_x' }
+        }
+        It 'coupe puis réactive une tâche de télémétrie' {
+            $script:TaskState = 'Enabled'
+            Invoke-Session (Get-Plans 'task-ceip') 't' | Should -Be 0
+            $script:TaskState | Should -Be 'Disabled'
+            Undo-Journal @(Get-Journals)[0] | Should -BeTrue
+            $script:TaskState | Should -Be 'Enabled'
+        }
+    }
+    It 'verify signale un réglage remis par Windows' {
+        $null = Invoke-Session (Get-Plans @('menu-delay', 'faststart-off')) 't'
+        $script:Reg['HKCU\Control Panel\Desktop|MenuShowDelay'].Value = '400'
+        Show-Persistence
+        Should -Invoke Say -ParameterFilter { $Text -like '*1 valeur(s) en place, 1 revenue*' }
+    }
     It 'DryRun n''écrit rien' {
         $DryRun = $true
         Start-Selection @(Get-Catalog | Where-Object Quick) 't' | Should -Be 0
@@ -123,6 +166,7 @@ Describe 'Garde-fous et catalogue' {
         @{ n = 'Windows Update'; c = @{ Type = 'Svc'; Name = 'wuauserv'; Value = 'demand' } }
         @{ n = 'Store'; c = @{ Type = 'Appx'; Name = 'Microsoft.WindowsStore' } }
         @{ n = 'Capture'; c = @{ Type = 'Appx'; Name = 'Microsoft.ScreenSketch' } }
+        @{ n = 'tâche Windows Update'; c = @{ Type = 'Task'; Path = '\Microsoft\Windows\UpdateOrchestrator\'; Name = 'x'; Value = 'Disabled' } }
         @{ n = 'NVIDIA'; c = @{ Type = 'Appx'; Name = 'NVIDIACorp.NVIDIAControlPanel' } }
         @{ n = 'TCP/IP'; c = @{ Type = 'Reg'; Path = 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters'; Name = 'x'; Value = 1 } }
         @{ n = 'Widgets (verrouillé par Windows)'; c = @{ Type = 'Reg'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Dsh'; Name = 'x'; Value = 0 } }
