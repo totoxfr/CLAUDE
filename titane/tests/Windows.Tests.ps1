@@ -104,7 +104,8 @@ Describe 'Ligne de commande et menus (powershell.exe)' -Tag Commandes {
         Wait-AppsReady 180
         # Windows crée cette clé tout seul peu après la première connexion : on la crée d'avance.
         # La création puis le retrait de la clé par TITANE restent couverts par la partie Reglages.
-        $null = New-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy' -Force -ErrorAction Stop
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy'
+        if (-not (Test-Path $key)) { $null = New-Item $key -Force -ErrorAction Stop }
     }
     BeforeEach { Close-Sessions }
     AfterEach { Close-Sessions }
