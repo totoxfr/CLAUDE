@@ -14,7 +14,7 @@ BeforeAll {
         foreach ($t in Get-Catalog) { foreach ($c in $t.Changes) {
             $s = Get-ChangeState $c
             # Windows bascule lui-même BITS entre manuel et automatique différé selon ses transferts en cours.
-            if ($c.Name -eq 'BITS' -and $s.Value -ne 'disabled') { $s.Value = 'actif' }
+            if ((Get-ChangeKey $c) -eq 'Svc|BITS' -and $s.Value -ne 'disabled') { $s.Value = 'actif' }
             $keys = if ($c.Type -eq 'Reg') { @(Get-MissingKeys $c.Path) -join ',' }
             $o += "$(Get-ChangeKey $c) = $(if ($null -eq $s) { 'n/a' } else { "$($s.Exists)/$($s.Value)/$($s.Scheme)" }) [$keys]"
         } }
