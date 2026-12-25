@@ -21,6 +21,13 @@ BeforeAll {
         }
         Write-Host "Applis attendues : $($names.Count), manquantes : $($missing -join ', '), attente : $([int]$clock.Elapsed.TotalSeconds) s"
     }
+    function Initialize-TestMachine {
+        Wait-AppsReady 180
+        # Windows crée cette clé tout seul peu après la première connexion : on la crée d'avance.
+        # D'autres réglages (web-search-off, recall-off...) couvrent la création et le retrait de clés.
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy'
+        if (-not (Test-Path $key)) { $null = New-Item $key -Force -ErrorAction Stop }
+    }
     function Get-Snapshot {
         $o = @()
         foreach ($t in Get-Catalog) { foreach ($c in $t.Changes) {
@@ -40,7 +47,7 @@ BeforeAll {
     }
 }
 Describe 'Aller-retour réel de chaque réglage' -Tag Reglages {
-    BeforeAll { Wait-AppsReady 180 }
+    BeforeAll { Initialize-TestMachine }
     It '<_>' -ForEach $ids {
         $t = Get-Tweak $_
         $snap = Get-Snapshot
@@ -100,13 +107,7 @@ Describe 'Aller-retour réel de chaque réglage' -Tag Reglages {
     }
 }
 Describe 'Ligne de commande et menus (powershell.exe)' -Tag Commandes {
-    BeforeAll {
-        Wait-AppsReady 180
-        # Windows crée cette clé tout seul peu après la première connexion : on la crée d'avance.
-        # La création puis le retrait de la clé par TITANE restent couverts par la partie Reglages.
-        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy'
-        if (-not (Test-Path $key)) { $null = New-Item $key -Force -ErrorAction Stop }
-    }
+    BeforeAll { Initialize-TestMachine }
     BeforeEach { Close-Sessions }
     AfterEach { Close-Sessions }
     It '-List et -ProbeOnly' {
@@ -160,6 +161,12 @@ Describe 'Ligne de commande et menus (powershell.exe)' -Tag Commandes {
         (Get-TweakPlan (Get-Tweak 'web-search-off')).Status | Should -Be 'Deja'
         (Invoke-Cli @('-Undo', '-Yes')).Code | Should -Be 0
         Get-Snapshot | Should -Be $snap
+    }
+    It 'le lanceur .cmd démarre TITANE (déjà administrateur)' {
+        $cmd = (Resolve-Path "$PSScriptRoot/../Lancer-TITANE.cmd").Path
+        $out = @('0' | & cmd.exe /c $cmd 2>&1) -join "`n"
+        $out | Should -Match '1\. Diagnostic'
+        $out | Should -Match '0\. Quitter'
     }
     It 'identifiant inconnu : erreur, code 1' { (Invoke-Cli @('-Only', 'nimporte')).Code | Should -Be 1 }
     It 'menu principal, boîte à outils, sortie' { $r = Invoke-Cli @() "9`n5`n4`n3`n`n0`n0"; $r.Code | Should -Be 0 -Because $r.Out; $r.Out | Should -Match 'outils\)' }
