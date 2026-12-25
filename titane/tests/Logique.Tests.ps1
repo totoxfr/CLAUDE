@@ -136,6 +136,16 @@ Describe 'Moteur' {
         Show-Persistence
         Should -Invoke Say -ParameterFilter { $Text -like '*1 valeur(s) en place, 1 revenue*' }
     }
+    It 'verify accepte un service réparé dont Windows a changé le mode' {
+        $script:Svc = @{ UsoSvc = 'disabled' }
+        $null = Invoke-Session (Get-Plans 'fix-UsoSvc') 't'
+        $script:Svc.UsoSvc = 'auto'
+        Show-Persistence
+        Should -Invoke Say -ParameterFilter { $Text -like '*1 valeur(s) en place, 0 revenue*' }
+        $script:Svc.UsoSvc = 'disabled'
+        Show-Persistence
+        Should -Invoke Say -ParameterFilter { $Text -like '*0 valeur(s) en place, 1 revenue*' }
+    }
     It 'DryRun n''écrit rien' {
         $DryRun = $true
         Start-Selection @(Get-Catalog | Where-Object Quick) 't' | Should -Be 0

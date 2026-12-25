@@ -5,6 +5,8 @@ BeforeDiscovery {
     $safeTools = 'probe','dpc','top','startup','events','fix-services','dism-check','bcd','net-test','net-info','flush-dns','apps','retrim','smart','gpu','shaders','sessions','verify','temp','fix-store','fix-snip','fix-winget'
 }
 BeforeAll {
+    # Chaque test part sans session ouverte : un échec ne doit pas en provoquer d'autres.
+    function Close-Sessions { foreach ($j in @(Get-Journals | Where-Object { -not $_.Undone })) { $null = Undo-Journal $j } }
     . "$PSScriptRoot/../TITANE.ps1" -NoRestorePoint -Yes
     $script:Titane = (Resolve-Path "$PSScriptRoot/../TITANE.ps1").Path
     function Get-Snapshot {
@@ -23,7 +25,7 @@ BeforeAll {
         [pscustomobject]@{ Code = $LASTEXITCODE; Out = (@($out) -join "`n") }
     }
 }
-Describe 'Aller-retour réel de chaque réglage' {
+Describe 'Aller-retour réel de chaque réglage' -Tag Reglages {
     It '<_>' -ForEach $ids {
         $t = Get-Tweak $_
         $snap = Get-Snapshot
@@ -79,10 +81,12 @@ Describe 'Aller-retour réel de chaque réglage' {
             @(Get-StackedTweaks) -join ';' | Should -Match 'wuauserv'
             (Invoke-Cli @('-Tool', 'fix-services', '-Yes', '-NoRestorePoint')).Code | Should -Be 0
             Get-ServiceMode 'wuauserv' | Should -Be 'demand'
-        } finally { Set-ServiceMode 'wuauserv' $old }
+        } finally { Close-Sessions; Set-ServiceMode 'wuauserv' $old }
     }
 }
-Describe 'Ligne de commande et menus (powershell.exe)' {
+Describe 'Ligne de commande et menus (powershell.exe)' -Tag Commandes {
+    BeforeEach { Close-Sessions }
+    AfterEach { Close-Sessions }
     It '-List et -ProbeOnly' {
         (Invoke-Cli @('-List')).Code | Should -Be 0
         $r = Invoke-Cli @('-ProbeOnly'); $r.Code | Should -Be 0 -Because $r.Out; $r.Out | Should -Match 'Processeur'
@@ -98,6 +102,9 @@ Describe 'Ligne de commande et menus (powershell.exe)' {
         Get-Snapshot | Should -Be $snap
     }
     It 'débloat maximum puis rapide : Windows marche encore, et tout s''annule' {
+        # Certaines images de test livrent Windows Update déjà désactivé.
+        $script:Wu = Get-ServiceMode 'wuauserv'
+        if ($script:Wu -eq 'disabled') { Set-ServiceMode 'wuauserv' 'demand' }
         $snap = Get-Snapshot
         (Invoke-Cli @('-Debloat', '-DryRun', '-Yes')).Code | Should -Be 0
         Get-Snapshot | Should -Be $snap
@@ -123,6 +130,7 @@ Describe 'Ligne de commande et menus (powershell.exe)' {
 
         foreach ($i in 1, 2) { $r = Invoke-Cli @('-Undo', '-Yes'); $r.Code | Should -Be 0 -Because $r.Out; Write-Host $r.Out }
         if ($r.Out -notmatch 'REINSTALLER') { Get-Snapshot | Should -Be $snap }
+        if ($script:Wu -eq 'disabled') { Stop-Service wuauserv -Force; Set-ServiceMode 'wuauserv' 'disabled' }
     }
     It '-Only avec plusieurs identifiants' {
         $snap = Get-Snapshot
@@ -146,7 +154,7 @@ Describe 'Ligne de commande et menus (powershell.exe)' {
     }
     It 'entrée coupée : s''arrête sans boucler' { (Invoke-Cli @() '').Code | Should -BeIn 0, 1 }
 }
-Describe 'Boîte à outils' {
+Describe 'Boîte à outils' -Tag Outils {
     It 'outil <_>' -ForEach $safeTools {
         $r = Invoke-Cli @('-Tool', $_, '-Yes', '-NoRestorePoint')
         Write-Host $r.Out
@@ -154,7 +162,7 @@ Describe 'Boîte à outils' {
         $r.Code | Should -Be 0 -Because $r.Out
     }
 }
-Describe 'Journal protégé' {
+Describe 'Journal protégé' -Tag Outils {
     It 'les utilisateurs simples ne peuvent pas écrire dans le dossier' {
         $null = Initialize-StateRoot
         $acl = Get-Acl $script:StateRoot

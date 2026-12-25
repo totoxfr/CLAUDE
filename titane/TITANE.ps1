@@ -904,7 +904,9 @@ function Show-Persistence {
             $c = @($t | ForEach-Object { $_.Changes } | Where-Object { (Get-ChangeKey $_) -eq $e.Key })
             if ($c.Count -ne 1) { continue }
             $now = Get-ChangeState $c[0] $e.After.Scheme
-            if ($null -ne $now -and (Test-SameState $now $e.After)) { $ok++ } else { $bad++; Say "  [REVENU] $($t[0].Name)" 'Yellow' }
+            # Service réparé : Windows peut changer son mode, seul « désactivé » est un retour en arrière.
+            $holds = if ($null -eq $now) { $false } elseif ($t[0].Cat -eq 'Reparation') { $now.Value -ne 'disabled' } else { Test-SameState $now $e.After }
+            if ($holds) { $ok++ } else { $bad++; Say "  [REVENU] $($t[0].Name)" 'Yellow' }
         }
     }
     Say "  $ok valeur(s) en place, $bad revenue(s) à un autre état." $(if ($bad) { 'Yellow' } else { 'Green' })

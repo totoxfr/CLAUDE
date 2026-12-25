@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-11-arm, windows-2025, windows-2022]
-        suite: [Logique, Windows]
+        suite: [Logique, Reglages, Commandes, Outils]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -30,7 +30,8 @@ jobs:
       - name: Tests
         run: |
           Import-Module Pester -RequiredVersion 5.6.1
-          Invoke-Pester titane/tests/${{ matrix.suite }}.Tests.ps1 -Output Detailed -CI
+          if ('${{ matrix.suite }}' -eq 'Logique') { Invoke-Pester titane/tests/Logique.Tests.ps1 -Output Detailed -CI }
+          else { Invoke-Pester titane/tests/Windows.Tests.ps1 -TagFilter '${{ matrix.suite }}' -Output Detailed -CI }
   outils-longs:
     strategy:
       fail-fast: false
