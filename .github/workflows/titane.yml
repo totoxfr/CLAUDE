@@ -1,0 +1,40 @@
+name: TITANE
+on:
+  push:
+    paths: ['titane/**', '.github/workflows/titane.yml']
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025, windows-2022]
+        suite: [Logique, Windows]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pester
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+          $null = Install-PackageProvider NuGet -MinimumVersion 2.8.5.201 -Force
+          Install-Module Pester -RequiredVersion 5.6.1 -Force -SkipPublisherCheck -Scope CurrentUser
+      - name: Tests
+        run: |
+          Import-Module Pester -RequiredVersion 5.6.1
+          Invoke-Pester titane/tests/${{ matrix.suite }}.Tests.ps1 -Output Detailed -CI
+  outils-longs:
+    strategy:
+      fail-fast: false
+      matrix:
+        outil: [restore-point, sfc, dism, chkdsk, winsxs, net-reset]
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File titane\TITANE.ps1 -Tool ${{ matrix.outil }} -Yes
