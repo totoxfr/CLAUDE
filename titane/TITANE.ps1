@@ -72,7 +72,7 @@ $script:ProtectedServices = @(
     'XblAuthManager','XblGameSave','XboxNetApiSvc','GamingServices','WpnService','CDPSvc'
 )
 $script:ProtectedPackages = 'WindowsStore|StorePurchase|DesktopAppInstaller|ScreenSketch|MicrosoftEdge|WebExperience|Win32WebViewHost|NVIDIA|AdvancedMicroDevices|IntelGraphics|Realtek|VCLibs|NET\.Native|UI\.Xaml|WindowsAppRuntime|WinAppRuntime|SecHealthUI|Xbox|GamingApp|GamingServices|Calculator|Photos|Paint|Notepad|Terminal|GetHelp|LanguageExperience|Extension|ShellExperience|StartMenu|Client\.'
-$script:ProtectedRegistry = '\\Tcpip|\\Dnscache|\\NlaSvc|\\WlanSvc|\\NetBT|\\Afd|\\Dhcp|Windows Defender|\\WinDefend|WindowsUpdate|EdgeUpdate|Microsoft\\Edge|EdgeWebView|nvlddmkm|NVIDIA|\\Appx|Image File Execution|DeviceGuard|Policies\\System|\\Lsa|SafeBoot|\\Services\\'
+$script:ProtectedRegistry = '\\Tcpip|\\Dnscache|\\NlaSvc|\\WlanSvc|\\NetBT|\\Afd|\\Dhcp|Windows Defender|\\WinDefend|WindowsUpdate|EdgeUpdate|Microsoft\\Edge|EdgeWebView|nvlddmkm|NVIDIA|\\Appx|Image File Execution|DeviceGuard|Policies\\System|\\Lsa|SafeBoot|\\Services\\|\\Dsh$'
 
 function Assert-ChangeAllowed($Tweak, $Change) {
     $why = $null
@@ -413,8 +413,6 @@ function Get-Catalog {
         (New-Reg "$pol\Windows\DataCollection" 'AllowTelemetry' 1) -Note 'Paramètres affichera « géré par votre organisation » ; bloque le programme Insider.'
     New-Tweak 'web-search-off' Confidentialite 'Recherche du menu Démarrer sans résultats web' 'Recherche locale plus directe.' `
         (New-Reg 'HKCU\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 1) -Note 'Visible après reconnexion.'
-    New-Tweak 'widgets-off' Confidentialite 'Couper les Widgets' 'Libère la mémoire du panneau Widgets.' `
-        (New-Reg "$pol\Dsh" 'AllowNewsAndInterests' 0) -Reboot -MinBuild 22000
 
     # --- Applications : liste blanche, au choix, une par une
     $apps = [ordered]@{
@@ -922,6 +920,8 @@ function Get-Tools {
     }
     New-Tool 'gpu-settings' 'GPU et affichage' 'Ouvrir les paramètres graphiques' { Start-Process 'ms-settings:display-advancedgraphics' }
     New-Tool 'shaders' 'GPU et affichage' 'Vider le cache DirectX' { Clear-OldFiles @("$env:LOCALAPPDATA\D3DSCache") 0 } 'Les jeux recompilent leurs shaders : saccades possibles au premier lancement.'
+    # Windows 11 interdit aux scripts de couper les Widgets (pilote UCPD) : on ouvre la page, sans contourner.
+    New-Tool 'widgets' 'GPU et affichage' 'Couper les Widgets (Paramètres de la barre des tâches)' { Start-Process 'ms-settings:taskbar'; Say '  Désactive l''interrupteur « Widgets ».' }
     New-Tool 'mpo' 'GPU et affichage' 'Écran qui scintille : couper MPO' { $null = Start-Selection @(Get-Tweak 'mpo-off') 'Contournement MPO' }
 
     New-Tool 'restore-point' 'Sauvegarde' 'Créer un point de restauration' { if (-not (New-SafetyRestorePoint)) { throw 'point de restauration non créé' } } 'Utilise un peu d''espace disque.'

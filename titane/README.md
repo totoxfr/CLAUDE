@@ -46,6 +46,7 @@ Non annulables par `-Undo` : les outils marqués `*`, et certaines applications 
 - `SystemResponsiveness = 0` : Windows le ramène à 20, la valeur par défaut. TITANE utilise 10.
 - `useplatformclock`, `disabledynamictick` : peuvent augmenter la latence. Un outil sert à les retirer.
 - Désactivation de SysMain, de la recherche, du fichier d'échange, de Defender, de l'isolation du noyau.
+- Couper les Widgets : Windows 11 l'interdit aux scripts. `-Tool widgets` ouvre la page des Paramètres.
 
 ## Tests
 

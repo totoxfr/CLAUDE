@@ -125,6 +125,7 @@ Describe 'Garde-fous et catalogue' {
         @{ n = 'Capture'; c = @{ Type = 'Appx'; Name = 'Microsoft.ScreenSketch' } }
         @{ n = 'NVIDIA'; c = @{ Type = 'Appx'; Name = 'NVIDIACorp.NVIDIAControlPanel' } }
         @{ n = 'TCP/IP'; c = @{ Type = 'Reg'; Path = 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters'; Name = 'x'; Value = 1 } }
+        @{ n = 'Widgets (verrouillé par Windows)'; c = @{ Type = 'Reg'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Dsh'; Name = 'x'; Value = 0 } }
         @{ n = 'Edge'; c = @{ Type = 'Reg'; Path = 'HKLM\SOFTWARE\Policies\Microsoft\Edge'; Name = 'x'; Value = 1 } }
     ) { { Assert-ChangeAllowed @{ Id = 'x'; Cat = 'Noyau' } $c } | Should -Throw 'Garde-fou*' }
     It 'aucun téléchargement ni exécution de code distant dans le script' {
