@@ -13,6 +13,8 @@ BeforeAll {
         # Une machine qui vient de démarrer enregistre encore les applis préinstallées du compte.
         $expected = @(Get-AppxProvisionedPackage -Online | ForEach-Object { $_.DisplayName })
         $names = @(Get-Catalog | Where-Object { $_.Cat -eq 'Applications' } | ForEach-Object { $_.Changes[0].Name } | Where-Object { $expected -contains $_ })
+        # Windows 11 télécharge celle-ci à part, avec les Widgets : elle n'est pas dans la liste des préinstallées.
+        if ((Get-AppxInfo 'MicrosoftWindows.Client.WebExperience') -and $names -notcontains 'Microsoft.StartExperiencesApp') { $names += 'Microsoft.StartExperiencesApp' }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while ($true) {
             $missing = @($names | Where-Object { -not (Get-AppxInfo $_) })
